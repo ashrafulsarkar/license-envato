@@ -12,7 +12,22 @@ namespace LicenseEnvato\API;
 use WP_REST_Controller;
 use WP_REST_Server;
 
+// Exit if accessed directly
+defined( 'ABSPATH' ) || exit;
+
 class EnvatoLicenseRestApi extends WP_REST_Controller {
+
+    /**
+     * Last request the rate limiter counted, and its result
+     *
+     * @var \WP_REST_Request|null
+     */
+    private $counted_request = null;
+
+    /**
+     * @var true|\WP_Error
+     */
+    private $counted_result = true;
 
     /**
      * Initialize the class
@@ -49,24 +64,50 @@ class EnvatoLicenseRestApi extends WP_REST_Controller {
             ]
         );
 
+        add_filter( 'rest_post_dispatch', [$this, 'send_retry_after'], 10, 3 );
     }
 
     /**
      * Rate limit for the public /active endpoint.
      *
+     * @param \WP_REST_Request|null $request
      * @return true|\WP_Error
      */
-    public function throttle_active() {
-        return $this->throttle( 'active', 20 );
+    public function throttle_active( $request = null ) {
+        return $this->throttle_once( 'active', 20, $request );
     }
 
     /**
      * Rate limit for the public /deactive endpoint.
      *
+     * @param \WP_REST_Request|null $request
      * @return true|\WP_Error
      */
-    public function throttle_deactive() {
-        return $this->throttle( 'deactive', 30 );
+    public function throttle_deactive( $request = null ) {
+        return $this->throttle_once( 'deactive', 30, $request );
+    }
+
+    /**
+     * Counts each request once. WordPress runs the permission callback a second
+     * time after the response is ready, to build its Allow header — and also for
+     * a browser's OPTIONS preflight, which never reaches the endpoint itself.
+     *
+     * @param string                 $endpoint Endpoint key.
+     * @param int                    $limit    Default max requests per window.
+     * @param \WP_REST_Request|null $request
+     * @return true|\WP_Error
+     */
+    private function throttle_once( $endpoint, $limit, $request ) {
+        if ( $request && 'OPTIONS' === $request->get_method() ) {
+            return true;
+        }
+
+        if ( null === $request || $request !== $this->counted_request ) {
+            $this->counted_result  = $this->throttle( $endpoint, $limit );
+            $this->counted_request = $request;
+        }
+
+        return $this->counted_result;
     }
 
     /**
@@ -95,7 +136,17 @@ class EnvatoLicenseRestApi extends WP_REST_Controller {
         // REMOTE_ADDR only: forwarded headers are client-spoofable. Sites behind a proxy can use the filter.
         $ip  = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
         $ip  = apply_filters( 'license_envato_rate_limit_ip', $ip, $endpoint );
-        $key = 'le_rl_' . md5( $endpoint . '|' . $ip );
+        $key = 'le_rl_' . md5( $endpoint . '|' . $this->client_network( $ip ) );
+
+        // Read, add one and write as one step. Without the lock, requests sent at
+        // the same moment all read the same old count and all get through.
+        global $wpdb;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- named lock, not a data query.
+        $got = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $key, 5 ) );
+        if ( '0' === (string) $got ) {
+            // Still queueing behind this address's other requests after 5 seconds
+            return $this->rate_limited_error( 5 );
+        }
 
         $now  = time();
         $data = get_transient( $key );
@@ -106,16 +157,70 @@ class EnvatoLicenseRestApi extends WP_REST_Controller {
         $data['count']++;
         set_transient( $key, $data, max( 1, $data['reset'] - $now ) );
 
+        // null = the database has no named locks (e.g. SQLite drop-in)
+        if ( null !== $got ) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- named lock, not a data query.
+            $wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $key ) );
+        }
+
         if ( $data['count'] > $limit ) {
-            $retry = max( 1, $data['reset'] - $now );
-            return new \WP_Error(
-                'rate_limited',
-                __( 'Too many requests. Please try again later.', 'license-envato' ),
-                [ 'status' => 429, 'headers' => [ 'Retry-After' => $retry ] ]
-            );
+            return $this->rate_limited_error( max( 1, $data['reset'] - $now ) );
         }
 
         return true;
+    }
+
+    /**
+     * The part of an address one client can't change freely. An IPv6 connection
+     * comes with a whole /64 network of addresses, so those count together.
+     * Anything that is not an IPv6 address is returned as it is.
+     *
+     * @param string $ip
+     * @return string
+     */
+    private function client_network( $ip ) {
+        if ( ! filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6 ) ) {
+            return $ip;
+        }
+
+        $bytes = inet_pton( $ip );
+
+        // ::ffff:203.0.113.5 is an IPv4 client on a dual-stack server
+        if ( 0 === strpos( $bytes, str_repeat( "\0", 10 ) . "\xff\xff" ) ) {
+            return inet_ntop( substr( $bytes, 12 ) );
+        }
+
+        return inet_ntop( substr( $bytes, 0, 8 ) . str_repeat( "\0", 8 ) ) . '/64';
+    }
+
+    /**
+     * @param int $retry Seconds until the client may try again.
+     * @return \WP_Error
+     */
+    private function rate_limited_error( $retry ) {
+        return new \WP_Error(
+            'rate_limited',
+            __( 'Too many requests. Please try again later.', 'license-envato' ),
+            [ 'status' => 429, 'headers' => [ 'Retry-After' => $retry ] ]
+        );
+    }
+
+    /**
+     * Send the Retry-After header of a refused request. WordPress prints an
+     * error's data in the response body only, it never turns it into headers.
+     *
+     * @param \WP_HTTP_Response $response
+     * @param \WP_REST_Server   $server
+     * @param \WP_REST_Request  $request
+     * @return \WP_HTTP_Response
+     */
+    public function send_retry_after( $response, $server, $request ) {
+        if ( $request === $this->counted_request && is_wp_error( $this->counted_result ) ) {
+            $data = $this->counted_result->get_error_data();
+            $response->header( 'Retry-After', (string) $data['headers']['Retry-After'] );
+        }
+
+        return $response;
     }
 
     /**

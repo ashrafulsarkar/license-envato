@@ -14,6 +14,13 @@ use WP_Error;
 class EnvatoLicenseApiCall {
 
     /**
+     * HTTP status of the last Envato API response, 0 when there was none
+     *
+     * @var int
+     */
+    private $last_status = 0;
+
+    /**
      * envato_token_handler()
      * 
      * @return null
@@ -202,6 +209,8 @@ class EnvatoLicenseApiCall {
         } else {
             $response = wp_remote_get( $url, $arguments );
         }
+
+        $this->last_status = (int) wp_remote_retrieve_response_code( $response );
 
         if ( is_wp_error( $response ) || empty( wp_remote_retrieve_body( $response ) ) ) {
             $obj = new \stdClass();
@@ -435,6 +444,20 @@ class EnvatoLicenseApiCall {
                         if ( empty( $data->item->id ) || (string) $data->item->id !== (string) $requestItemid ) {
                             return new WP_Error( 'invalid_code', __( "Invalid purchase code for this item.", 'license-envato' ), ["status" => 406] );
                         }
+
+                        /**
+                         * Last check on a sale Envato has confirmed, before it is stored
+                         * and activated. Return a WP_Error to refuse the activation.
+                         *
+                         * @param null|WP_Error $error Null accepts the sale.
+                         * @param object        $data  The sale, as returned by the Envato API.
+                         * @param mixed         $args  The activation request.
+                         */
+                        $sale_error = apply_filters( 'license_envato_verify_sale', null, $data, $args );
+                        if ( is_wp_error( $sale_error ) ) {
+                            return $sale_error;
+                        }
+
                         $save_data_db = $this->savedataIntoDB( $data, $purchaseCode, $requestDomain );
                         if ( $save_data_db ) {
                             do_action( 'license_envato_license_activated', $purchaseCode, $requestDomain, $save_data_db );
@@ -444,8 +467,11 @@ class EnvatoLicenseApiCall {
                         return new WP_Error( 'activation_failed', __( "Could not save the license activation. Please try again.", 'license-envato' ), ["status" => 500] );
                     }
                     // Envato responded but no sale matches this code — cache the miss so repeated
-                    // attempts don't burn the Envato API quota.
-                    set_transient( $bad_code_key, 1, 10 * MINUTE_IN_SECONDS );
+                    // attempts don't burn the Envato API quota. Only a definite answer counts:
+                    // a 429 or 5xx says nothing about the code and must not lock out a real buyer.
+                    if ( in_array( $this->last_status, array( 400, 404 ), true ) ) {
+                        set_transient( $bad_code_key, 1, 10 * MINUTE_IN_SECONDS );
+                    }
                     return new WP_Error( 'invalid_code', __( "Invalid purchase code.", 'license-envato' ), ["status" => 404] );
                 }
             } else {
@@ -481,57 +507,52 @@ class EnvatoLicenseApiCall {
             return null; 
         }
 
-        // Cache key based on the lookup key and value
-        $cache_group = 'license_envato_db';
-        $cache_key_specific = 'license_verify_' . $key . '_' . md5($value);
+        // Never cached: activation limits are decided on this result. A cached row
+        // survives for a purchase code sent in another letter case (the database
+        // ignores case, a cache key doesn't) and lets that code activate again.
 
-        $result = wp_cache_get($cache_key_specific, $cache_group);
-
-        if (false === $result) {
-            // Column name can't be a %s placeholder (prepare() would quote it as a string
-            // literal), so each allowed column gets its own fully literal query below.
-            // prepare() is called inline inside get_results() — going through an
-            // intermediate $sql variable stops the checker from recognizing the query
-            // as prepared, even though the value is identical.
-            switch ( $key ) {
-                case 'token':
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
-                    $result = $wpdb->get_results( $wpdb->prepare(
-                        "SELECT `itemid`, `token`, `username`, `domain`, `purchasecode`, `licensetype`, `supported_until` FROM {$wpdb->prefix}license_envato_userlist WHERE `token` = %s",
-                        $value
-                    ) );
-                    break;
-                case 'username':
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
-                    $result = $wpdb->get_results( $wpdb->prepare(
-                        "SELECT `itemid`, `token`, `username`, `domain`, `purchasecode`, `licensetype`, `supported_until` FROM {$wpdb->prefix}license_envato_userlist WHERE `username` = %s",
-                        $value
-                    ) );
-                    break;
-                case 'itemid':
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
-                    $result = $wpdb->get_results( $wpdb->prepare(
-                        "SELECT `itemid`, `token`, `username`, `domain`, `purchasecode`, `licensetype`, `supported_until` FROM {$wpdb->prefix}license_envato_userlist WHERE `itemid` = %s",
-                        $value
-                    ) );
-                    break;
-                case 'domain':
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
-                    $result = $wpdb->get_results( $wpdb->prepare(
-                        "SELECT `itemid`, `token`, `username`, `domain`, `purchasecode`, `licensetype`, `supported_until` FROM {$wpdb->prefix}license_envato_userlist WHERE `domain` = %s",
-                        $value
-                    ) );
-                    break;
-                case 'purchasecode':
-                default:
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
-                    $result = $wpdb->get_results( $wpdb->prepare(
-                        "SELECT `itemid`, `token`, `username`, `domain`, `purchasecode`, `licensetype`, `supported_until` FROM {$wpdb->prefix}license_envato_userlist WHERE `purchasecode` = %s",
-                        $value
-                    ) );
-                    break;
-            }
-            wp_cache_set($cache_key_specific, $result, $cache_group, HOUR_IN_SECONDS); // Cache for 1 hour
+        // Column name can't be a %s placeholder (prepare() would quote it as a string
+        // literal), so each allowed column gets its own fully literal query below.
+        // prepare() is called inline inside get_results() — going through an
+        // intermediate $sql variable stops the checker from recognizing the query
+        // as prepared, even though the value is identical.
+        switch ( $key ) {
+            case 'token':
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $result = $wpdb->get_results( $wpdb->prepare(
+                    "SELECT `itemid`, `token`, `username`, `domain`, `purchasecode`, `licensetype`, `supported_until` FROM {$wpdb->prefix}license_envato_userlist WHERE `token` = %s",
+                    $value
+                ) );
+                break;
+            case 'username':
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $result = $wpdb->get_results( $wpdb->prepare(
+                    "SELECT `itemid`, `token`, `username`, `domain`, `purchasecode`, `licensetype`, `supported_until` FROM {$wpdb->prefix}license_envato_userlist WHERE `username` = %s",
+                    $value
+                ) );
+                break;
+            case 'itemid':
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $result = $wpdb->get_results( $wpdb->prepare(
+                    "SELECT `itemid`, `token`, `username`, `domain`, `purchasecode`, `licensetype`, `supported_until` FROM {$wpdb->prefix}license_envato_userlist WHERE `itemid` = %s",
+                    $value
+                ) );
+                break;
+            case 'domain':
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $result = $wpdb->get_results( $wpdb->prepare(
+                    "SELECT `itemid`, `token`, `username`, `domain`, `purchasecode`, `licensetype`, `supported_until` FROM {$wpdb->prefix}license_envato_userlist WHERE `domain` = %s",
+                    $value
+                ) );
+                break;
+            case 'purchasecode':
+            default:
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $result = $wpdb->get_results( $wpdb->prepare(
+                    "SELECT `itemid`, `token`, `username`, `domain`, `purchasecode`, `licensetype`, `supported_until` FROM {$wpdb->prefix}license_envato_userlist WHERE `purchasecode` = %s",
+                    $value
+                ) );
+                break;
         }
         return $result;
     }
@@ -578,8 +599,6 @@ class EnvatoLicenseApiCall {
 
         $id = $wpdb->insert_id;
         if ( $id ) {
-            // A cached empty lookup for this code would cause duplicate rows on retry.
-            wp_cache_delete( 'license_verify_purchasecode_' . md5( $purchaseCode ), 'license_envato_db' );
             wp_cache_set( 'last_changed', microtime(), 'license_envato' );
             return $token;
         }
@@ -600,7 +619,7 @@ class EnvatoLicenseApiCall {
         global $wpdb;
         
         // Use wpdb->update instead of direct query — no core API exists for custom tables.
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $updated = $wpdb->update(
             $wpdb->prefix . 'license_envato_userlist',
             array(
@@ -615,7 +634,6 @@ class EnvatoLicenseApiCall {
         );
 
         if ( $updated ) {
-            wp_cache_delete( 'license_verify_purchasecode_' . md5( $purchaseCode ), 'license_envato_db' );
             wp_cache_set( 'last_changed', microtime(), 'license_envato' );
             return $token;
         }
@@ -655,7 +673,7 @@ class EnvatoLicenseApiCall {
                 global $wpdb;
                 
                 // Use wpdb->update instead of direct query — no core API exists for custom tables.
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 $updated = $wpdb->update(
                     $wpdb->prefix . 'license_envato_userlist',
                     array('domain' => ''),
@@ -665,11 +683,6 @@ class EnvatoLicenseApiCall {
                 );
 
                 if ( $updated ) {
-                    wp_cache_delete( 'license_verify_token_' . md5( $token ), 'license_envato_db' );
-                    // Also drop the purchase-code lookup, or /active keeps seeing the old domain.
-                    if ( ! empty( $get_license[0]->purchasecode ) ) {
-                        wp_cache_delete( 'license_verify_purchasecode_' . md5( $get_license[0]->purchasecode ), 'license_envato_db' );
-                    }
                     wp_cache_set( 'last_changed', microtime(), 'license_envato' );
                     /**
                      * Fires after a license domain is deactivated.

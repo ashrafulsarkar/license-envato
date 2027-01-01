@@ -12,6 +12,9 @@ namespace LicenseEnvato\Admin;
 use LicenseEnvato\Error\Form_Error;
 use LicenseEnvato\API\EnvatoLicenseApiCall;
 
+// Exit if accessed directly
+defined( 'ABSPATH' ) || exit;
+
 class Settings {
 
     use Form_Error;

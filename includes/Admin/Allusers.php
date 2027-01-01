@@ -11,6 +11,9 @@ namespace LicenseEnvato\Admin;
 use LicenseEnvato\API\EnvatoLicenseApiCall;
 use WP_List_Table;
 
+// Exit if accessed directly
+defined( 'ABSPATH' ) || exit;
+
 class Allusers extends WP_List_Table {
 
     /**

@@ -1,7 +1,7 @@
 # License For Envato
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.4.6-green?style=flat-square" alt="Version">
+  <img src="https://img.shields.io/badge/version-1.4.7-green?style=flat-square" alt="Version">
   <img src="https://img.shields.io/badge/WordPress-%3E%3D6.0-blue?style=flat-square&logo=wordpress" alt="WordPress">
   <img src="https://img.shields.io/badge/PHP-%3E%3D7.2-777BB4?style=flat-square&logo=php&logoColor=white" alt="PHP">
   <img src="https://img.shields.io/badge/license-GPLv2-orange?style=flat-square" alt="License">
@@ -170,6 +170,15 @@ Then render the form anywhere on your settings page:
 ---
 
 ## Changelog
+
+### 1.4.7 - 2 January 2027
+- Security: the one-domain limit could be bypassed on sites with a persistent object cache (Redis, Memcached); license checks now always read the database.
+- Security: the rate limit on the public endpoints now also holds for requests sent at the same moment, and all addresses of one IPv6 network (/64) count together.
+- Security: three class files no longer show the server path when opened directly.
+- Fixed: every API request was counted twice, so clients were refused after 10 activation requests instead of the documented 20; browser preflight (`OPTIONS`) requests are no longer counted either.
+- Fixed: a refused request (HTTP 429) now really carries the `Retry-After` header.
+- Fixed: a temporary Envato error (rate limit, outage) no longer blocks a valid purchase code for 10 minutes.
+- Developer: new `license_envato_verify_sale` filter lets add-ons refuse a sale before it is stored and activated.
 
 ### 1.4.6 - 20 November 2026
 - New: "More Plugins" admin page (License Envato → More Plugins) showcasing our other free plugins — [Bookyzo](https://wordpress.org/plugins/bookyzo/) and [Codeholt Bundles for WooCommerce](https://wordpress.org/plugins/codeholt-bundles-for-woocommerce/) — with one-click Install Now / Activate buttons and a More Details popup.

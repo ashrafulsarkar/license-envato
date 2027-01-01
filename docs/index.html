@@ -1173,7 +1173,7 @@ class licenseCodeVerifyForm {
                 <p>The <code>domain</code> parameter must look like a real host: a hostname, IP address or <code>localhost</code>, optionally prefixed by a scheme and followed by a port or path (for example <code>example.com</code>, <code>https://example.com/shop</code>, <code>localhost:8000</code>). Values that contain spaces or control characters, user info (<code>user@host</code>), or are longer than 255 characters are rejected with HTTP <code>400</code> and the code <code>invalid_domain</code>. The value is stored exactly as sent — it is never rewritten.</p>
 
                 <h3>Rate Limiting</h3>
-                <p>Both endpoints are public, so each client IP is limited to a number of requests per window to stop purchase-code brute-forcing and protect your Envato API quota.</p>
+                <p>Both endpoints are public, so each client IP (for IPv6: each <code>/64</code> network) is limited to a number of requests per window to stop purchase-code brute-forcing and protect your Envato API quota.</p>
                 <table class="le-doc-table">
                     <thead>
                         <tr><th>Endpoint</th><th>Default limit</th><th>Window</th></tr>

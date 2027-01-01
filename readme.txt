@@ -4,7 +4,7 @@ Tags: license, license manager, envato license, plugin license, license envato
 Donate link: https://www.buymeacoffee.com/ashrafulsarkar
 Requires at least: 6.0
 Tested up to: 7.1
-Stable tag: 1.4.6
+Stable tag: 1.4.7
 Requires PHP: 7.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -113,6 +113,15 @@ Yes. [License For Envato Pro](https://codeholt.com/products/license-envato-pro/)
 
 
 == Changelog ==
+
+= 1.4.7 - 02-01-2027 =
+* Security: the one-domain limit could be bypassed on sites with a persistent object cache (Redis, Memcached); license checks now always read the database
+* Security: the rate limit on the public endpoints now also holds for requests sent at the same moment, and all addresses of one IPv6 network (/64) count together
+* Security: three class files no longer show the server path when opened directly
+* Fixed: every API request was counted twice, so clients were refused after 10 activation requests instead of the documented 20; browser preflight (OPTIONS) requests are no longer counted either
+* Fixed: a refused request (HTTP 429) now really carries the Retry-After header
+* Fixed: a temporary Envato error (rate limit, outage) no longer blocks a valid purchase code for 10 minutes
+* Developer: new license_envato_verify_sale filter lets add-ons refuse a sale before it is stored and activated
 
 = 1.4.6 - 20-11-2026 =
 * New: "More Plugins" admin page (License Envato → More Plugins) showcasing our other free plugins — Bookyzo and Codeholt Bundles for WooCommerce — with one-click Install Now / Activate buttons and a More Details popup
